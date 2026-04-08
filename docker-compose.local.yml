@@ -1,0 +1,150 @@
+# Minimal CVAT local deployment
+x-backend-env: &backend-env
+  CVAT_POSTGRES_HOST: cvat_db
+  CVAT_REDIS_INMEM_HOST: cvat_redis_inmem
+  CVAT_REDIS_INMEM_PORT: 6379
+  CVAT_REDIS_ONDISK_HOST: cvat_redis_ondisk
+  CVAT_REDIS_ONDISK_PORT: 6666
+  CVAT_LOG_IMPORT_ERRORS: 'true'
+
+services:
+  cvat_db:
+    image: postgres:15-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: root
+      POSTGRES_DB: cvat
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "5432:5432"
+    volumes:
+      - cvat_db:/var/lib/postgresql/data
+    networks:
+      - cvat
+
+  cvat_redis_inmem:
+    image: redis:7.2.3-alpine
+    restart: always
+    command: ["redis-server", "--save", "60", "100", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - cvat_inmem_db:/data
+    networks:
+      - cvat
+
+  cvat_redis_ondisk:
+    image: redis:7.2.3-alpine
+    restart: always
+    command: ["redis-server", "--save", "60", "100", "--appendonly", "yes", "--port", "6666"]
+    ports:
+      - "6666:6666"
+    networks:
+      - cvat
+
+  cvat_opa:
+    image: openpolicyagent/opa:0.63.0
+    restart: always
+    networks:
+      cvat:
+        aliases:
+          - opa
+    command:
+      - run
+      - --server
+      - --addr=:8181
+      - --log-level=error
+      - --set=services.cvat.url=http://cvat-server:8080
+      - --set=bundles.cvat.service=cvat
+      - --set=bundles.cvat.resource=/api/auth/rules
+      - --set=bundles.cvat.polling.min_delay_seconds=5
+      - --set=bundles.cvat.polling.max_delay_seconds=15
+    ports:
+      - "8181:8181"
+
+  cvat_server:
+    image: cvat/server:${CVAT_VERSION:-dev}
+    restart: always
+    ports:
+      - "8080:8080"
+    environment:
+      <<: *backend-env
+      ALLOWED_HOSTS: '*'
+      CVAT_BASE_URL: http://10.29.30.9:8080
+      NUMPROCS: 2
+      SMOKESCREEN_OPTS: ''
+    command: init run server
+    volumes:
+      - cvat_data:/home/django/data
+      - cvat_keys:/home/django/keys
+      - cvat_logs:/home/django/logs
+    networks:
+      cvat:
+        aliases:
+          - cvat-server
+
+  cvat_ui:
+    image: cvat/ui:${CVAT_VERSION:-dev}
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.cvat.local.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - cvat
+
+  cvat_worker_chunks:
+    image: cvat/server:${CVAT_VERSION:-dev}
+    restart: always
+    environment:
+      <<: *backend-env
+      NUMPROCS: 2
+      SMOKESCREEN_OPTS: ''
+    command: run worker chunks
+    volumes:
+      - cvat_data:/home/django/data
+      - cvat_keys:/home/django/keys
+      - cvat_logs:/home/django/logs
+    networks:
+      - cvat
+
+  cvat_worker_import:
+    image: cvat/server:${CVAT_VERSION:-dev}
+    restart: always
+    environment:
+      <<: *backend-env
+      NUMPROCS: 2
+      SMOKESCREEN_OPTS: ''
+    command: run worker import
+    volumes:
+      - cvat_data:/home/django/data
+      - cvat_keys:/home/django/keys
+      - cvat_logs:/home/django/logs
+    networks:
+      - cvat
+
+  cvat_worker_export:
+    image: cvat/server:${CVAT_VERSION:-dev}
+    restart: always
+    environment:
+      <<: *backend-env
+      NUMPROCS: 2
+      SMOKESCREEN_OPTS: ''
+    command: run worker export
+    volumes:
+      - cvat_data:/home/django/data
+      - cvat_keys:/home/django/keys
+      - cvat_logs:/home/django/logs
+    networks:
+      - cvat
+
+volumes:
+  cvat_db:
+  cvat_data:
+  cvat_keys:
+  cvat_logs:
+  cvat_inmem_db:
+
+networks:
+  cvat:
+    name: cvat
